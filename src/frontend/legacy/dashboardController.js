@@ -1,21 +1,15 @@
+import { DEFAULT_MONITOR_SYMBOLS, TICKER_RANGES } from '../../shared/constants/market.js';
+import { STORAGE_KEYS } from '../../shared/constants/storageKeys.js';
+import {
+  getMarketIntelligence,
+  getPortfolio,
+  getTickerSnapshot,
+  getTrumpWatch,
+} from '../services/portfolio.service.js';
+
 const AUTO_REFRESH_MS = 60_000;
 const TRUMP_WATCH_MS = 60_000;
 const BALANCE_ANIMATION_MS = 900;
-const MONITOR_SYMBOLS_KEY = 'questrade.monitorSymbols.v1';
-const PULSE_PINS_KEY = 'questrade.pulsePins.v1';
-const PULSE_ORDER_KEY = 'questrade.pulseOrder.v1';
-const DEFAULT_MONITOR_SYMBOLS = ['^VIX', '^GSPC', '^IXIC', 'QQQ', 'IWM'];
-const TICKER_RANGES = [
-  '1d',
-  '3d',
-  '1mo',
-  '3mo',
-  '6mo',
-  'ytd',
-  '1y',
-  '3y',
-  'max',
-];
 const TICKER_RANGE_LABELS = {
   '1d': '1D',
   '3d': '3D',
@@ -80,18 +74,40 @@ const colors = [
   '#ff4f73',
 ];
 
-document
-  .getElementById('refreshButton')
-  .addEventListener('click', () => loadPortfolio({ preserveUi: true }));
-setupWorkspaceTabs();
-setupMarketPulseControls();
-setupMarketMonitorControls();
-setupPulseHoverTooltip();
+let mounted = false;
 
-loadPortfolio();
-loadTrumpWatch({ silent: true });
-startAutoRefresh();
-startTrumpWatch();
+export function mountDashboard() {
+  if (mounted) return () => {};
+  mounted = true;
+
+  document
+    .getElementById('refreshButton')
+    ?.addEventListener('click', handleRefreshClick);
+  setupWorkspaceTabs();
+  setupMarketPulseControls();
+  setupMarketMonitorControls();
+  setupPulseHoverTooltip();
+
+  loadPortfolio();
+  loadTrumpWatch({ silent: true });
+  startAutoRefresh();
+  startTrumpWatch();
+
+  return unmountDashboard;
+}
+
+function unmountDashboard() {
+  document
+    .getElementById('refreshButton')
+    ?.removeEventListener('click', handleRefreshClick);
+  window.clearInterval(state.autoRefreshTimer);
+  window.clearInterval(state.trumpWatchTimer);
+  mounted = false;
+}
+
+function handleRefreshClick() {
+  loadPortfolio({ preserveUi: true });
+}
 
 async function loadPortfolio(options = {}) {
   const { preserveUi = false, silent = false } = options;
@@ -102,20 +118,7 @@ async function loadPortfolio(options = {}) {
 
   try {
     const previousAccountId = state.activeAccountId;
-    const response = await fetch(`/api/portfolio?t=${Date.now()}`, {
-      cache: 'no-store',
-    });
-    const payload = await response.json();
-
-    if (!response.ok) {
-      throw Object.assign(
-        new Error(payload.error || 'Unable to load Questrade data.'),
-        {
-          setup: payload.setup,
-          status: response.status,
-        },
-      );
-    }
+    const payload = await getPortfolio();
 
     state.portfolio = payload;
     if (!silent) {
@@ -155,18 +158,8 @@ async function loadIntelligence(options = {}) {
           ...state.pulsePinnedSymbols,
         ].filter(Boolean),
       ),
-    ].join(',');
-    const response = await fetch(
-      `/api/intelligence?symbols=${encodeURIComponent(symbols)}&t=${Date.now()}`,
-      {
-        cache: 'no-store',
-      },
-    );
-    const payload = await response.json();
-
-    if (!response.ok) {
-      throw new Error(payload.error || 'Unable to load market intelligence.');
-    }
+    ];
+    const payload = await getMarketIntelligence(symbols);
 
     state.intelligence = payload;
     state.intelligenceError = null;
@@ -192,18 +185,8 @@ async function loadTrumpWatch(options = {}) {
         state.portfolio?.all?.positions?.map((position) => position.symbol) ||
           [],
       ),
-    ].join(',');
-    const response = await fetch(
-      `/api/trump-watch?symbols=${encodeURIComponent(symbols)}&t=${Date.now()}`,
-      {
-        cache: 'no-store',
-      },
-    );
-    const payload = await response.json();
-
-    if (!response.ok) {
-      throw new Error(payload.error || 'Unable to load Trump watch.');
-    }
+    ];
+    const payload = await getTrumpWatch(symbols);
 
     state.trumpWatch = payload;
     state.trumpWatchError = null;
@@ -610,19 +593,7 @@ async function loadTickerLookup(options = {}) {
   renderMarketPulse();
 
   try {
-    const response = await fetch(
-      `/api/ticker?symbol=${encodeURIComponent(symbol)}&range=${encodeURIComponent(range)}&t=${Date.now()}`,
-      { cache: 'no-store' },
-    );
-    const payload = await response.json();
-
-    if (!response.ok) {
-      const message =
-        payload.error === 'API route not found'
-          ? 'Ticker lookup needs the updated local server. Restart the dashboard so the new market data route is available.'
-          : payload.error || `No market data returned for ${symbol}.`;
-      throw new Error(message);
-    }
+    const payload = await getTickerSnapshot(symbol, range);
 
     state.tickerLookup = payload;
     state.tickerLookupError = null;
@@ -3170,7 +3141,7 @@ function fitMetricValues() {
 function readStoredMonitorSymbols() {
   try {
     const parsed = JSON.parse(
-      window.localStorage.getItem(MONITOR_SYMBOLS_KEY) || '[]',
+      window.localStorage.getItem(STORAGE_KEYS.monitorSymbols) || '[]',
     );
     if (!Array.isArray(parsed)) return [];
     return [...new Set(parsed.map(sanitizeSymbolInput).filter(Boolean))];
@@ -3182,7 +3153,7 @@ function readStoredMonitorSymbols() {
 function saveMonitorSymbols() {
   try {
     window.localStorage.setItem(
-      MONITOR_SYMBOLS_KEY,
+      STORAGE_KEYS.monitorSymbols,
       JSON.stringify(state.monitorSymbols),
     );
   } catch {
@@ -3193,7 +3164,7 @@ function saveMonitorSymbols() {
 function readStoredPulsePins() {
   try {
     const parsed = JSON.parse(
-      window.localStorage.getItem(PULSE_PINS_KEY) || '[]',
+      window.localStorage.getItem(STORAGE_KEYS.pulsePins) || '[]',
     );
     if (!Array.isArray(parsed)) return [];
     return [...new Set(parsed.map(sanitizeSymbolInput).filter(Boolean))];
@@ -3205,7 +3176,7 @@ function readStoredPulsePins() {
 function savePulsePins() {
   try {
     window.localStorage.setItem(
-      PULSE_PINS_KEY,
+      STORAGE_KEYS.pulsePins,
       JSON.stringify(state.pulsePinnedSymbols),
     );
   } catch {
@@ -3216,7 +3187,7 @@ function savePulsePins() {
 function readStoredPulseOrder() {
   try {
     const parsed = JSON.parse(
-      window.localStorage.getItem(PULSE_ORDER_KEY) || '[]',
+      window.localStorage.getItem(STORAGE_KEYS.pulseOrder) || '[]',
     );
     if (!Array.isArray(parsed)) return [];
     return [...new Set(parsed.map(sanitizeSymbolInput).filter(Boolean))];
@@ -3228,7 +3199,7 @@ function readStoredPulseOrder() {
 function savePulseOrder() {
   try {
     window.localStorage.setItem(
-      PULSE_ORDER_KEY,
+      STORAGE_KEYS.pulseOrder,
       JSON.stringify(state.pulseOrder),
     );
   } catch {
